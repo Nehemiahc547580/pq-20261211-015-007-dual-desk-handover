@@ -5,20 +5,25 @@ const stages = {
   booked: '尚未签到', queued: '已签到等候', called: '正在受理', served: '已办结',
   expired: '已过签到时段', cancelled: '已取消',
 };
-const journal = {book: '预约', move: '更换时段', cancel: '取消', arrive: '签到', call: '叫号', finish: '办结'};
+const journal = {book: '预约', move: '更换时段', cancel: '取消', arrive: '签到', call: '叫号',
+  finish: '办结', halt: '中止转交', rescue: '脱困改签', moveOut: '转出原班'};
 
 export function arrival(ticket, queue) {
   const {state, number, now, start, end, key} = ticket;
-  const waiting = queue.waiting;
+  const line = [...queue.priority, ...queue.waiting];
+  const deskInfo = {openCount: queue.openCount, suspended: queue.suspended,
+    priorityWaiting: queue.priority.length};
   if (state === 'queued') {
-    return {allowed: false, ahead: waiting.findIndex(row => row.key === key) + queue.active.length,
-      now, state, number};
+    const position = line.findIndex(row => row.key === key);
+    const priorityAhead = queue.priority.filter(row => row.number < (number ?? Infinity)).length;
+    return {allowed: false, ahead: Math.max(position, 0) + queue.active.length,
+      priorityAhead, now, state, number, ...deskInfo};
   }
   if (state === 'booked') {
     return {allowed: now >= start - arrivalLead && now <= end, opens: start - arrivalLead, until: end,
-      now, state, number};
+      now, state, number, ...deskInfo};
   }
-  return {allowed: false, now, state, number};
+  return {allowed: false, now, state, number, ...deskInfo};
 }
 
 export function printable(ticket, events) {
@@ -35,7 +40,7 @@ export function printable(ticket, events) {
   content.push('', ticket.place.note, '', '办理记录');
   for (const entry of events) {
     content.push(time(entry.at) + ' · ' + journal[entry.kind] + ' · ' + entry.place + ' · ' + entry.time +
-      (entry.number ? ' · ' + entry.number + ' 号' : ''));
+      (entry.number ? ' · ' + entry.number + ' 号' : '') + (entry.desk ? ' · ' + entry.desk + ' 号台' : ''));
   }
   return content.join('\n') + '\n';
 }

@@ -16,8 +16,8 @@ export function operations(desk) {
   const send = (operation, data, key = 'flow-' + String(sequence++).padStart(8, '0')) => desk.submit(operation, key, data);
   const book = (slot, role = 'parcel') => send('book', {slot, role}).ticket;
   const advance = minute => send('advance', {minute});
-  const stage = (name, ticket, station = ticket.place.id) =>
-    send(name, {key: ticket.key, revision: ticket.revision, station}).ticket;
+  const stage = (name, ticket, station = ticket.place.id, extra = {}) =>
+    send(name, {key: ticket.key, revision: ticket.revision, station, ...extra}).ticket;
   return {book, advance, stage, send};
 }
 

@@ -26,8 +26,11 @@ export function suggestions(host, state, signal, choose) {
     try {
       const data = await call('alternatives?' + params, {signal: scope});
       if (scope.aborted) return;
-      const rows = data.result.map(item => panel(h(3, item.site.name),
-        p('首班 ' + item.first.label + (item.more ? ' · 还有 ' + item.more + ' 班' : '')),
+      const rows = data.result.map(item => panel(h(3, item.site.name + (item.suspended ? '（窗口临停）' : ''),
+        {'data-alternative-title': item.site.id}),
+        p((item.suspended ? '窗口临停 · 排序靠后 · ' : '开启窗口 ' + item.openCount + ' 个 · ') +
+          '首班 ' + item.first.label + (item.more ? ' · 还有 ' + item.more + ' 班' : ''),
+          item.suspended ? {class: 'halt', 'data-suspended': item.site.id} : {class: 'muted'}),
         group(button('到该点继续', () => choose(item.site, data),
           {'data-alternative': item.site.id}))));
       const reason = '已有 ' + data.reasons.closed + ' 班开班，' + data.reasons.full +

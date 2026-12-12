@@ -1,4 +1,5 @@
 import {slots, places, occupations, findStation, findSlot, span} from './timetable.js';
+import {deskView} from './desk.js';
 
 export class Decision extends Error {
   constructor(code, message, status = 409, details = {}) {
@@ -65,9 +66,14 @@ export function showOptions(id, query, bookings, now) {
   return {place, role, start, end, now, windows: available};
 }
 
-export function board(now) {
-  return {now, roles: Object.entries(occupations).map(([key, name]) => ({key, name})), sites: places.map(place => ({
-    id: place.id, name: place.name, type: place.type,
-    next: slots.find(spec => spec.station === place.id && spec.start > now)?.start ?? null,
-  }))};
+export function board(now, deskState) {
+  return {now, roles: Object.entries(occupations).map(([key, name]) => ({key, name})), sites: places.map(place => {
+    const desk = deskView(deskState, place.id);
+    return {
+      id: place.id, name: place.name, type: place.type,
+      next: slots.find(spec => spec.station === place.id && spec.start > now)?.start ?? null,
+      suspended: desk.suspended, openCount: desk.openCount,
+      windows: desk.windows.map(window => ({id: window.id, open: window.open})),
+    };
+  })};
 }

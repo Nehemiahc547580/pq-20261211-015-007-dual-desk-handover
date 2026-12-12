@@ -1,7 +1,8 @@
 import {findStation, slots, span} from './timetable.js';
 import {group, minute, must, quote} from './availability.js';
+import {deskView} from './desk.js';
 
-export function alternatives(tickets, now, input) {
+export function alternatives(tickets, now, input, deskState) {
   const role = group(input.role);
   const availableFrom = minute(input.start, '最早可到');
   const availableUntil = minute(input.end, '最迟离开');
@@ -21,9 +22,13 @@ export function alternatives(tickets, now, input) {
     options.push({id: window.id, starts: window.start, label: span(window)});
     sites.set(window.station, options);
   }
-  const result = Array.from(sites, ([id, values]) => ({site: findStation(id),
-    first: values[0], more: values.length - 1}));
+  const result = Array.from(sites, ([id, values]) => {
+    const desk = deskView(deskState, id);
+    return {site: findStation(id), suspended: desk.suspended, openCount: desk.openCount,
+      first: values[0], more: values.length - 1};
+  });
   result.sort((a, b) => {
+    if (a.suspended !== b.suspended) return Number(a.suspended) - Number(b.suspended);
     const preferredA = a.site.id === preferred?.id;
     const preferredB = b.site.id === preferred?.id;
     return Number(preferredB) - Number(preferredA) || a.first.starts - b.first.starts || a.site.id.localeCompare(b.site.id);

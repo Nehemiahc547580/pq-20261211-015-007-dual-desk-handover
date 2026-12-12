@@ -9,7 +9,11 @@ export function el(tag, properties, ...children) {
 
 export const p = (line, props = {}) => el('p', props, line);
 export const group = (...children) => el('div', {class: 'buttons'}, ...children);
-export const panel = (...children) => el('div', {class: 'panel'}, ...children);
+export function panel(...children) {
+  const attrs = children[0] && !(children[0] instanceof Node) && typeof children[0] === 'object' && !Array.isArray(children[0])
+    ? children.shift() : {};
+  return el('div', {class: 'panel', ...attrs}, ...children);
+}
 export const h = (level, value, attrs = {}) => el('h' + level, attrs, value);
 
 export function button(caption, handler, attrs) {

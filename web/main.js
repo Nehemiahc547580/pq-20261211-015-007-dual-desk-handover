@@ -20,7 +20,10 @@ async function board() {
   start = data;
   current.textContent = '演示时间 ' + hour(data.now);
   areas.replaceChildren(el('ul', {class: 'grid'}, ...data.sites.map(place => el('li', {class: 'panel'},
-    h(3, place.name), p(place.type + (place.next === null ? ' · 今日已开班' : ' · 下一班 ' + hour(place.next))),
+    h(3, place.name),
+    p(place.suspended ? '窗口临停' : place.type + ' · ' + place.openCount + ' 个窗口开启',
+      place.suspended ? {'data-suspended': place.id, class: 'halt'} : {}),
+    p(place.next === null ? '今日已开班' : '下一班 ' + hour(place.next), {class: 'muted'}),
     group(button('查时段', () => calendar(place), {'data-site': place.id}))))));
 }
 
@@ -68,6 +71,7 @@ function send(signal, operation, input, accept, refuse) {
 async function calendar(place, pass, initial) {
   const signal = screenFor();
   const work = el('div', {});
+  const rescueMode = initial?.rescue === true;
   const choose = el('select', {'aria-label': '选择其他服务点'}, ...start.sites.map(entry => option(entry.id, entry.name)));
   choose.value = place.id;
   choose.addEventListener('change', () => calendar(start.sites.find(candidate => candidate.id === choose.value), pass, initial));
@@ -77,10 +81,11 @@ async function calendar(place, pass, initial) {
     const {selector} = await import('./calendar.js');
     if (signal.aborted) return;
     selector(work, {place, roles: start.roles, signal, role: pass?.role, active: pass?.slot, initial},
-      (slot, role, reload) => send(signal, pass ? 'move' : 'book',
-        pass ? {slot, key: pass.key, revision: pass.revision} : {slot, role},
+      (slot, role, reload) => send(signal, rescueMode ? 'rescue' : pass ? 'move' : 'book',
+        rescueMode ? {slot, key: pass.key, revision: pass.revision}
+          : pass ? {slot, key: pass.key, revision: pass.revision} : {slot, role},
         result => ticket(result.ticket.key), async error => {
-          if (['closed', 'full', 'role'].includes(error.code)) await reload();
+          if (['closed', 'full', 'role', 'target_closed', 'desk_open'].includes(error.code)) await reload();
           if (error.code === 'old_ticket') await ticket(pass.key);
         }));
   } catch (error) {
@@ -93,7 +98,10 @@ async function ticket(key) {
   try {
     const [{passView}, status] = await Promise.all([import('./ticket.js'), call('ticket/' + key, {signal})]);
     if (signal.aborted) return;
+    const desk = await call('desk/' + status.place.id, {signal}).catch(() => null);
+    if (signal.aborted) return;
     passView(region, status, {move: current => calendar(current.place, current), refresh: ticket, history,
+      desk, rescue: current => calendar(current.place, current, {rescue: true}),
       send: (action, input) => send(signal, action, input, output => ticket(output.ticket.key),
         onError => onError.code === 'old_ticket' && ticket(key))});
   } catch (error) {

@@ -21,15 +21,21 @@ export function passView(host, ticket, options) {
     commands.push(button('更换预约时段', () => options.move(ticket), {'data-move': true, class: 'alt'}),
       button('取消预约', () => cancel(), {'data-cancel': true, class: 'alt'}));
   }
+  if (ticket.state === 'queued' && options.desk?.suspended) {
+    reminders.push(p('本站窗口临停 · 可用脱困改签改去其他正常服务点。', {class: 'halt', 'data-rescue-note': true}));
+    commands.push(button('临停脱困改签', () => options.rescue(ticket), {'data-rescue': true}));
+  }
   const confirm = el('div', {'aria-live': 'polite'});
   function cancel() {
     confirm.replaceChildren(p('取消后该名额将释放。'), group(
       button('确认取消', () => options.send('cancel', {key: ticket.key, revision: ticket.revision})),
       button('保留预约', () => confirm.replaceChildren(), {class: 'alt'})));
   }
+  const queueLine = ticket.number === null ? '签到后生成排队号'
+    : '排队号 ' + ticket.number + (ticket.interrupted ? ' · 中断优先待接' : '');
   host.replaceChildren(panel(h(2, '预约卡'), p(stages[ticket.state], {'data-stage': ticket.state}),
     p(ticket.place.name + ' · ' + ticket.time), p(ticket.place.note),
     p(ticket.roleName),
-    p(ticket.number === null ? '签到后生成排队号' : '排队号 ' + ticket.number, {'data-queue-number': ticket.number ?? 0}),
+    p(queueLine, {'data-queue-number': ticket.number ?? 0}),
     el('p', {}, '到场代码 ', key), ...reminders, group(...commands), confirm));
 }

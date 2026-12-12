@@ -2,10 +2,11 @@ import {DatabaseSync} from 'node:sqlite';
 import {initialTime} from '../station/timetable.js';
 import {board, minute, must, showOptions} from '../station/availability.js';
 import {booking, change, history, present, tracking} from '../reservations/ticket.js';
-import {enter, queue} from '../reservations/door.js';
+import {enter, queue, rescue, setWindow} from '../reservations/door.js';
 import {register, brief} from '../station/report.js';
 import {alternatives} from '../station/suggest.js';
 import {arrival, printable} from '../reservations/pass.js';
+import {deskStates, deskView, siteDesk} from '../station/desk.js';
 
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
@@ -23,22 +24,32 @@ export function visits(path) {
     CREATE TABLE IF NOT EXISTS clock (id INTEGER PRIMARY KEY, minute INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS tickets (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, input TEXT NOT NULL, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS desks (site TEXT PRIMARY KEY, value TEXT NOT NULL);
   `);
   db.prepare('INSERT OR IGNORE INTO clock VALUES (1,?)').run(initialTime);
   const moment = db.prepare('SELECT minute FROM clock WHERE id=1');
   const moveClock = db.prepare('UPDATE clock SET minute=? WHERE id=1');
-  const now = () => moment.get().minute;
   const all = db.prepare('SELECT value FROM tickets');
   const find = db.prepare('SELECT value FROM tickets WHERE key=?');
   const append = db.prepare('INSERT INTO tickets VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
   const received = db.prepare('SELECT input,value FROM messages WHERE id=?');
   const save = db.prepare('INSERT INTO messages VALUES (?,?,?)');
+  const deskRows = db.prepare('SELECT site,value FROM desks');
+  const upsertDesk = db.prepare('INSERT INTO desks VALUES (?,?) ON CONFLICT(site) DO UPDATE SET value=excluded.value');
   const tickets = () => all.all().map(parse);
+  const state = deskStates(deskRows.all());
+  const now = () => moment.get().minute;
 
   function ticket(key) {
     const row = find.get(tracking(key));
     must(row, 'not_found', '查不到这个预约代码', 404);
     return parse(row);
+  }
+
+  function persistDesks() {
+    for (const siteState of state.values()) {
+      upsertDesk.run(siteState.site, JSON.stringify(siteState));
+    }
   }
 
   function submit(command, id, input) {
@@ -60,16 +71,22 @@ export function visits(path) {
         must(next > active, 'clock_reverse', '演示时间只能向后推进');
         moveClock.run(next);
       } else {
-        const all = tickets();
+        const rows = tickets();
         let record;
-        if (command === 'book') record = booking(input, all, active);
-        else if (command === 'move' || command === 'cancel') record = change(ticket(input.key), command, input, all, active);
-        else {
-          must(['arrive', 'call', 'finish'].includes(command), 'missing_action', '没有这样的操作', 404);
-          record = enter(ticket(input.key), command, input, all, active);
+        if (command === 'book') record = booking(input, rows, active);
+        else if (command === 'move' || command === 'cancel') record = change(ticket(input.key), command, input, rows, active);
+        else if (command === 'rescue') record = rescue(ticket(input.key), input, rows, active, state);
+        else if (command === 'window') {
+          setWindow(input, state);
+          persistDesks();
+        } else {
+          must(['arrive', 'call', 'finish', 'halt'].includes(command), 'missing_action', '没有这样的操作', 404);
+          const outcome = enter(ticket(input.key), command, input, rows, active, state);
+          record = outcome.record;
         }
-        append.run(record.key, JSON.stringify(record));
-        page = present(record, active);
+        if (record) append.run(record.key, JSON.stringify(record));
+        persistDesks();
+        page = record ? present(record, now()) : null;
       }
       const result = {operation: command, now: now(), ticket: page};
       save.run(id, intent, JSON.stringify(result));
@@ -83,22 +100,24 @@ export function visits(path) {
 
   return {
     submit,
-    board: () => board(now()),
+    board: () => board(now(), state),
     options: (id, search) => showOptions(id, search, tickets(), now()),
     read: key => present(ticket(key), now()),
     history: key => history(ticket(key)),
-    door: id => queue(id, tickets(), now()),
+    door: id => queue(id, tickets(), now(), state),
     register: id => ({now: now(), slots: register(id, tickets(), now())}),
     brief: (id, target, from, through) => brief(id, target, tickets(), now(), from, through),
-    alternatives: request => alternatives(tickets(), now(), request),
+    alternatives: request => alternatives(tickets(), now(), request, state),
     arrival: key => {
       const record = present(ticket(key), now());
-      return {ticket: record, arrival: arrival(record, queue(record.place.id, tickets(), record.now))};
+      const view = queue(record.place.id, tickets(), record.now, state);
+      return {ticket: record, arrival: arrival(record, view)};
     },
     printable: key => {
       const record = ticket(key);
       return printable(present(record, now()), history(record));
     },
+    deskState: id => deskView(state, id),
     close: () => db.close(),
   };
 }

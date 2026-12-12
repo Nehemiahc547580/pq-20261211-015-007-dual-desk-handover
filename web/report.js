@@ -18,7 +18,8 @@ function changes(data) {
   const rows = el('ol', {class: 'timeline'});
   for (const item of data.events) {
     const reference = item.number ? ' · ' + item.number + ' 号' : '';
-    rows.append(el('li', {}, p(hour(item.at) + ' · ' + item.label + reference)));
+    const desk = item.deskLabel ? ' · ' + item.deskLabel : '';
+    rows.append(el('li', {}, p(hour(item.at) + ' · ' + item.label + reference + desk)));
   }
   return [counters, rows.children.length ? rows : p('这段时间没有办理记录。')];
 }
@@ -70,7 +71,7 @@ export async function report(host, site, signal) {
         if (!requestSignal.aborted) progress.textContent = error.message;
       }
     }
-    detail.replaceChildren(panel(h(3, item.label, {'data-reporting': item.id}), filters, progress));
+    detail.replaceChildren(panel({'data-reporting': item.id}, h(3, item.label), filters, progress));
     render(new FormData(filters), scope);
   }
 

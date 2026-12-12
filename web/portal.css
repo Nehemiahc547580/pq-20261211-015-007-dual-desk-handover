@@ -23,10 +23,13 @@ select,input {width: 100%; min-width: 0; padding: .35rem; border: 1px solid #5b7
 #notice {min-height: 1.85rem;}
 .error {color: #883218;}
 .muted {color: #405b66;}
+.halt {color: #8a2c12; font-weight: 600;}
+html, body {overflow-x: hidden; max-width: 100%;}
 .timeline {list-style: none; padding: 0;}
 .timeline li {border-top: 1px solid var(--line); padding-block: .5rem;}
 code {overflow-wrap: anywhere;}
 @media (max-width: 640px) {
   .grid {grid-template-columns: 1fr;}
   .banner {padding-block: 1.25rem;}
+  .buttons button {flex: 1 1 auto;}
 }

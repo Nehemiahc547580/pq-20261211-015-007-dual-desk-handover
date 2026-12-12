@@ -48,7 +48,8 @@ export function present(ticket, now) {
   const result = {
     key: ticket.key, place, slot: spec.id, time: span(spec), start: spec.start, end: spec.end,
     role: ticket.role, roleName: occupations[ticket.role], revision: ticket.revision,
-    state: observed(ticket, now), number: ticket.number, now,
+    state: observed(ticket, now), number: ticket.number,
+    interrupted: ticket.interrupted === true, desk: ticket.desk ?? null, now,
   };
   return result;
 }

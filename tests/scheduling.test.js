@@ -93,7 +93,7 @@ test('earliest and latest arrival boundaries distinguish an expiration from a re
   const later = task.book('hall-a');
   task.advance(469);
   assert.deepEqual(desk.arrival(first.key).arrival, {allowed: false, now: 469, number: null,
-    opens: 470, until: 510, state: 'booked'});
+    opens: 470, until: 510, state: 'booked', openCount: 1, suspended: false, priorityWaiting: 0});
   assert.throws(() => task.stage('arrive', first), error => error.code === 'too_early' && error.details.opens === 470);
   task.advance(470);
   assert.equal(desk.arrival(first.key).arrival.allowed, true);
@@ -124,10 +124,18 @@ test('server orders arrivals by on-site receipt, not reservation order or last c
   assert.throws(() => task.stage('call', lastArrival), {code: 'queue_order'});
   const firstCalled = task.stage('call', firstArrival);
   assert.equal(desk.arrival(lastArrival.key).arrival.ahead, 1);
-  assert.throws(() => task.stage('call', lastArrival), {code: 'occupied'});
-  assert.throws(() => task.stage('finish', firstArrival), {code: 'old_ticket'});
+  task.send('halt', {station: 'grove', key: firstCalled.key, revision: firstCalled.revision, desk: 1});
+  assert.equal(desk.read(firstCalled.key).state, 'queued');
+  assert.equal(desk.read(firstCalled.key).interrupted, true);
+  assert.throws(() => task.stage('call', lastArrival), {code: 'queue_order'});
+  const parked = desk.read(firstCalled.key);
+  const resumed = task.stage('call', parked);
+  assert.equal(resumed.state, 'called');
+  assert.equal(resumed.desk, 1);
+  task.stage('finish', resumed, resumed.place.id, {desk: 1});
+  const served = desk.read(resumed.key);
+  assert.throws(() => task.stage('finish', served, served.place.id, {desk: 1}), {code: 'bad_stage'});
   assert.throws(() => task.stage('finish', lastArrival), {code: 'bad_stage'});
-  task.stage('finish', firstCalled);
   assert.equal(desk.arrival(lastArrival.key).arrival.ahead, 0);
   const last = task.stage('call', lastArrival);
   assert.equal(last.state, 'called');
@@ -195,7 +203,7 @@ test('finished staff counts and active obligations survive the clock going past 
   task.advance(505);
   const checked = task.stage('arrive', served);
   const call = task.stage('call', checked);
-  task.stage('finish', call);
+  task.stage('finish', call, call.place.id, {desk: 1});
   task.advance(541);
   const report = desk.register('grove');
   const lateB = report.slots.find(row => row.id === 'grove-b');
@@ -230,4 +238,165 @@ test('an existing receipt is independent of a later change, even after the targe
   const report = desk.brief('hall', 'hall-b', null, null);
   assert.equal(report.events[0].kind, 'move');
   assert.equal(report.events[0].at, 420);
+});
+
+test('each site starts with window 1 open and window 2 paused, and board exposes the status', t => {
+  const desk = local(t);
+  for (const site of ['grove', 'river', 'hall']) {
+    const view = desk.door(site);
+    assert.deepEqual(view.windows.map(window => [window.id, window.open]), [[1, true], [2, false]]);
+    assert.equal(view.suspended, false);
+    assert.equal(view.openCount, 1);
+  }
+  const board = desk.board();
+  assert.deepEqual(board.sites.map(site => [site.suspended, site.openCount]),
+    [[false, 1], [false, 1], [false, 1]]);
+  assert.throws(() => desk.submit('window', 'bad-desk-input', {station: 'grove', desk: 3, open: true}),
+    {code: 'invalid_desk'});
+  assert.throws(() => desk.submit('window', 'repeat-open', {station: 'grove', desk: 1, open: true}),
+    {code: 'unchanged_desk'});
+});
+
+test('two open windows serve two different numbers in parallel and finish only the named desk', t => {
+  const desk = local(t);
+  const task = operations(desk);
+  const one = task.book('grove-c');
+  const two = task.book('grove-c');
+  task.advance(503);
+  const first = task.stage('arrive', one);
+  const second = task.stage('arrive', two);
+  assert.deepEqual([first.number, second.number], [1, 2]);
+  desk.submit('window', 'open-desk-2', {station: 'grove', desk: 2, open: true});
+  const called1 = task.stage('call', first);
+  assert.equal(called1.desk, 1);
+  const called2 = task.stage('call', second);
+  assert.equal(called2.desk, 2);
+  const view = desk.door('grove');
+  assert.deepEqual(view.active.map(row => [row.number, row.desk]), [[1, 1], [2, 2]]);
+  assert.throws(() => task.stage('finish', called1, 'grove', {desk: 2}), {code: 'wrong_desk'});
+  task.stage('finish', called1, 'grove', {desk: 1});
+  assert.equal(desk.door('grove').windows.find(window => window.id === 1).number, null);
+  assert.equal(desk.door('grove').windows.find(window => window.id === 2).number, 2);
+  assert.deepEqual(desk.door('grove').done.map(row => row.number), [1]);
+});
+
+test('halting a busy window parks the number in the priority queue and it is recalled first by either window', t => {
+  const desk = local(t);
+  const task = operations(desk);
+  const a = task.book('grove-d');
+  const b = task.book('grove-d');
+  const c = task.book('grove-d');
+  task.advance(532);
+  const n1 = task.stage('arrive', a);
+  const n2 = task.stage('arrive', b);
+  const n3 = task.stage('arrive', c);
+  desk.submit('window', 'open-desk-2', {station: 'grove', desk: 2, open: true});
+  const busy1 = task.stage('call', n1);
+  const busy2 = task.stage('call', n2);
+  task.send('halt', {station: 'grove', key: busy1.key, revision: busy1.revision, desk: 1}, 'halt-desk-1');
+  const view = desk.door('grove');
+  assert.equal(view.suspended, false);
+  assert.equal(view.windows.find(window => window.id === 1).open, false);
+  assert.deepEqual(view.priority.map(row => row.number), [1]);
+  assert.deepEqual(view.waiting.map(row => row.number), [3]);
+  assert.equal(desk.read(n1.key).interrupted, true);
+  assert.equal(desk.read(n1.key).number, 1);
+  assert.throws(() => task.stage('call', n3), {code: 'queue_order'});
+  const recalled = task.stage('call', desk.read(n1.key));
+  assert.equal(recalled.desk, 1);
+  assert.equal(recalled.number, 1);
+  assert.equal(desk.door('grove').windows.find(window => window.id === 1).open, true);
+  assert.equal(desk.read(n1.key).interrupted, false);
+  task.stage('finish', recalled, 'grove', {desk: 1});
+  const nextCall = task.stage('call', n3);
+  assert.equal(nextCall.number, 3);
+  assert.equal(nextCall.desk, 1);
+  const brief = desk.brief('grove', 'grove-d', 532, 532);
+  const halts = brief.events.filter(event => event.kind === 'halt');
+  assert.equal(halts.length, 1);
+  assert.deepEqual(halts[0].number, 1);
+  assert.equal(halts[0].desk, 1);
+  assert.equal(brief.events.filter(event => event.kind === 'finish').length, 1);
+});
+
+test('a whole-site suspension flags every surface, ranks the site last, and still permits check-in', t => {
+  const desk = local(t);
+  const task = operations(desk);
+  const localTicket = task.book('grove-c');
+  task.advance(503);
+  const checked = task.stage('arrive', localTicket);
+  desk.submit('window', 'pause-desk-1', {station: 'grove', desk: 1, open: false});
+  const view = desk.door('grove');
+  assert.equal(view.suspended, true);
+  assert.equal(view.openCount, 0);
+  assert.equal(desk.board().sites.find(site => site.id === 'grove').suspended, true);
+  const request = {role: 'parcel', site: 'grove', start: 470, end: 580};
+  const alternatives = desk.alternatives(request);
+  assert.equal(alternatives.result.at(-1).site.id, 'grove');
+  assert.equal(alternatives.result.at(-1).suspended, true);
+  assert.ok(alternatives.result.slice(0, -1).every(row => row.suspended === false));
+  const lateBooking = task.book('grove-c');
+  const lateArrival = task.stage('arrive', lateBooking);
+  assert.equal(lateArrival.number, checked.number + 1);
+  const arrival = desk.arrival(checked.key).arrival;
+  assert.equal(arrival.suspended, true);
+  assert.equal(arrival.openCount, 0);
+});
+
+test('rescue rebook during full suspension leaves the on-site queue and reopens normal rules afterwards', t => {
+  const desk = local(t);
+  const task = operations(desk);
+  const grove = task.book('grove-c');
+  const hall = task.book('hall-b');
+  task.advance(503);
+  const waiting = task.stage('arrive', grove);
+  const hallTicket = task.stage('arrive', hall);
+  desk.submit('window', 'pause-grove-1', {station: 'grove', desk: 1, open: false});
+  assert.throws(() => task.send('move', {key: waiting.key, slot: 'hall-c', revision: waiting.revision}),
+    {code: 'already_arrived'});
+  assert.throws(() => task.send('rescue', {key: waiting.key, slot: 'grove-d', revision: waiting.revision}),
+    {code: 'same_station'});
+  const rescued = task.send('rescue',
+    {key: waiting.key, slot: 'hall-c', revision: waiting.revision}, 'rescue-to-hall').ticket;
+  assert.equal(rescued.slot, 'hall-c');
+  assert.equal(rescued.state, 'booked');
+  assert.equal(rescued.number, null);
+  assert.equal(rescued.interrupted, false);
+  assert.deepEqual(desk.door('grove').waiting.map(row => row.key), []);
+  assert.deepEqual(desk.door('grove').priority.map(row => row.key), []);
+  const newer = task.stage('arrive', task.book('grove-c'));
+  assert.notEqual(newer.number, waiting.number);
+  const history = desk.history(rescued.key);
+  assert.deepEqual(history.at(-2).kind, 'rescue');
+  assert.equal(history.at(-2).number, waiting.number);
+  assert.equal(history.at(-1).kind, 'moveOut');
+  assert.throws(() => task.send('rescue', {key: hallTicket.key, slot: 'hall-c', revision: hallTicket.revision}),
+    {code: 'desk_open'});
+  assert.throws(() => task.send('rescue', {key: desk.read(rescued.key).key, slot: 'hall-d',
+    revision: rescued.revision}), {code: 'not_waiting'});
+  desk.submit('window', 'resume-grove-1', {station: 'grove', desk: 1, open: true});
+  assert.throws(() => task.send('rescue', {key: newer.key, slot: 'hall-d',
+    revision: newer.revision}), {code: 'desk_open'});
+});
+
+test('a rescued ticket cannot target another suspended site and number watermarks survive restart', async t => {
+  const file = join(await temp(t), 'desk.sqlite');
+  const first = visits(file);
+  const task = operations(first);
+  const held = task.book('grove-c');
+  task.advance(503);
+  const arrived = task.stage('arrive', held);
+  first.submit('window', 'pause-grove-1', {station: 'grove', desk: 1, open: false});
+  first.submit('window', 'pause-river-1', {station: 'river', desk: 1, open: false});
+  assert.throws(() => first.submit('rescue', 'rescue-to-river',
+    {key: arrived.key, slot: 'river-b', revision: arrived.revision}), {code: 'target_closed'});
+  first.close();
+  const reopened = local(t, file);
+  assert.equal(reopened.door('grove').suspended, true);
+  assert.equal(reopened.door('river').suspended, true);
+  const second = reopened.submit('book', 'restart-book-grove-d', {role: 'parcel', slot: 'grove-d'}).ticket;
+  reopened.submit('advance', 'restart-clock', {minute: 532});
+  const reArrived = reopened.submit('arrive', 'restart-arrive',
+    {key: second.key, revision: second.revision, station: 'grove'}).ticket;
+  assert.equal(reArrived.number, arrived.number + 1);
 });

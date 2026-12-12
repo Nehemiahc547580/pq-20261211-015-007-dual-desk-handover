@@ -23,12 +23,21 @@ export function assist(host, place, signal, send, back) {
     const working = panel(h(3, status, {'data-assist-state': ticket.state}),
       p(note), p(ticket.time + ' · ' + ticket.roleName),
       p(timing, {class: 'muted'}));
+    if (rule.suspended) {
+      working.append(p('该站窗口临停 · 开启窗口 0 个。', {class: 'halt', 'data-assist-suspended': ticket.place.id}));
+    } else if (rule.openCount !== undefined) {
+      working.append(p('开启窗口 ' + rule.openCount + ' 个 · 中断优先待接 ' + rule.priorityWaiting + ' 位。',
+        {class: 'muted', 'data-assist-windows': true}));
+    }
     if (same && rule.allowed) {
       working.append(group(button('为此票签到', () => send('arrive',
         {key: ticket.key, station: place.id, revision: ticket.revision}, () => look(ticket.key)),
       {'data-assist-arrive': true})));
     }
-    if (same && rule.ahead !== undefined) working.append(p('前方还有 ' + rule.ahead + ' 位。'));
+    if (same && rule.ahead !== undefined) {
+      working.append(p('前方还有 ' + rule.ahead + ' 位（含中断优先待接 ' + (rule.priorityAhead ?? 0) + ' 位）。',
+        {'data-ahead': true}));
+    }
     view.replaceChildren(working);
   }
 

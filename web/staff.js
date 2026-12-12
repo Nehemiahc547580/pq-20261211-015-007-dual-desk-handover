@@ -2,17 +2,41 @@ import {call} from './api.js';
 import {button, el, form, group, h, hour, option, p, panel, parseHour} from './parts.js';
 
 const groups = [
-  {key: 'active', title: '办理中'}, {key: 'waiting', title: '等候区'}, {key: 'done', title: '已办结'},
+  {key: 'active', title: '窗口办理中'}, {key: 'priority', title: '中断优先待接'},
+  {key: 'waiting', title: '等候区'}, {key: 'done', title: '已办结'},
 ];
 
-function line(row, site, send, command, disabled) {
-  const entry = el('li', {}, h(3, '排队号 ' + row.number), p(row.label + ' · ' + row.slot));
+function line(row, site, send, command, disabled = false) {
+  const desk = row.desk ? ' · ' + row.desk + ' 号台' : '';
+  const entry = el('li', {}, h(3, '排队号 ' + row.number),
+    p(row.label + desk + ' · ' + row.slot));
   if (command) {
-    entry.append(group(button(command === 'call' ? '叫号' : '确认办结', () => send(command, {
-      station: site, key: row.key, revision: row.revision,
-    }), {disabled, ['data-' + command]: row.number})));
+    const commands = Array.isArray(command) ? command : [command];
+    entry.append(group(...commands.map(name => {
+      const caption = name === 'call' ? (row.interrupted ? '优先接回 ' + row.number : '叫号')
+        : name === 'halt' ? '中止并转交暂停' : '确认办结';
+      return button(caption, () => send(name, {
+        station: site, key: row.key, revision: row.revision, desk: row.desk,
+      }), {disabled, ['data-' + name]: row.number});
+    })));
   }
   return entry;
+}
+
+function windowPanel(window, site, send) {
+  const status = window.open ? (window.number ? '办理中 · ' + window.number + ' 号' : '开启 · 空闲') : '暂停';
+  const controls = [];
+  if (window.open) {
+    if (window.number === null) {
+      controls.push(button('暂停窗口', () => send('window', {station: site, desk: window.id, open: false}),
+        {class: 'alt', 'data-pause': window.id}));
+    }
+  } else {
+    controls.push(button('开启窗口', () => send('window', {station: site, desk: window.id, open: true}),
+      {'data-resume': window.id}));
+  }
+  return panel({'data-window': window.id}, h(3, window.label),
+    p(status, {'data-window-state': window.id, class: window.open ? '' : 'halt'}), group(...controls));
 }
 
 export async function staff(host, sites, scope, changed, openReport, assist) {
@@ -40,14 +64,29 @@ export async function staff(host, sites, scope, changed, openReport, assist) {
       now.min = hour(data.now);
       now.value = hour(data.now);
       const submit = (operation, body) => changed(operation, body, reload);
+      const head = data.priority[0]?.number ?? data.waiting[0]?.number ?? null;
+      const freeWindow = data.windows.some(window => window.open && window.number === null);
       const stages = groups.map(({key, title}) => {
-        const cards = data[key].map((item, index) => line(item, id, submit,
-          key === 'active' ? 'finish' : key === 'waiting' ? 'call' : null,
-          key === 'waiting' && (index > 0 || data.active.length > 0)));
-        return panel(h(3, title, {'data-queue': key}), cards.length
+        const cards = data[key].map(item => {
+          if (key === 'active') {
+            return line(item, id, submit, ['finish', 'halt'], false);
+          }
+          if (key === 'priority' || key === 'waiting') {
+            const blockedByPriority = key === 'waiting' && data.priority.length > 0;
+            return line(item, id, submit, 'call', !freeWindow || blockedByPriority || item.number !== head);
+          }
+          return line(item, id, submit, null, false);
+        });
+        return panel({'data-queue': key}, h(3, title), cards.length
           ? el('ol', {class: 'timeline'}, ...cards) : p('暂无号码。'));
       });
-      queues.replaceChildren(h(2, data.site.name, {'data-desk': id}), ...stages);
+      const banner = data.suspended
+        ? p('本站两台窗口全部临停：签到留号仍可办理，已签到持票人可在预约卡使用脱困改签。',
+          {class: 'halt', 'data-suspended': id})
+        : p('开启窗口 ' + data.openCount + ' 个，中断优先待接 ' + data.priority.length + ' 位。',
+          {class: 'muted', 'data-desk-meta': id});
+      queues.replaceChildren(h(2, data.site.name, {'data-desk': id}), banner,
+        ...data.windows.map(window => windowPanel(window, id, submit)), ...stages);
     } catch (error) {
       if (!signal.aborted) queues.textContent = error.message;
     }

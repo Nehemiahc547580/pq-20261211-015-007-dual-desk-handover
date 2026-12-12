@@ -1,12 +1,13 @@
 import {slots, span, time} from './timetable.js';
 import {must, minute, slot, station} from './availability.js';
 import {observed} from '../reservations/ticket.js';
+import {deskLabels} from './desk.js';
 
 const states = ['booked', 'queued', 'called', 'served', 'cancelled', 'expired'];
 const label = {booked: '未签到', queued: '等候', called: '正在受理', served: '已办结',
   cancelled: '已取消', expired: '过期未到'};
 const kinds = {book: '预约', move: '改签转入', moveOut: '改签转出',
-  arrive: '签到', call: '受理', finish: '办结', cancel: '取消'};
+  arrive: '签到', call: '受理', finish: '办结', halt: '中止转交', rescue: '脱困改签', cancel: '取消'};
 
 export function register(location, tickets, now) {
   station(location);
@@ -22,7 +23,7 @@ export function register(location, tickets, now) {
 }
 
 function event(ticket, step) {
-  const primary = {...step, number: step.number ?? null};
+  const primary = {...step, number: step.number ?? null, desk: step.desk ?? null};
   if (step.kind !== 'move') return [primary];
   return [primary, {...primary, slot: step.from, kind: 'moveOut'}];
 }
@@ -36,13 +37,14 @@ export function brief(place, target, tickets, now, from, through) {
   must(lower <= upper && upper <= now, 'invalid_scope', '请选择已经经过的有效办理时间范围', 422);
   const actions = tickets.flatMap(ticket => ticket.events.flatMap(step => event(ticket, step)));
   const events = actions.filter(step => step.slot === slotInfo.id && step.at >= lower && step.at <= upper)
-    .sort((a, b) => a.at - b.at);
+    .sort((a, b) => a.at - b.at || (a.number ?? 0) - (b.number ?? 0));
   const tally = Object.fromEntries(Object.keys(kinds).map(kind => [kind, 0]));
   for (const step of events) tally[step.kind]++;
   return {
     at, target, period: span(slotInfo), from: lower, through: upper, total: events.length,
     tally: Object.entries(tally).map(([kind, count]) => ({kind, label: kinds[kind], count})),
-    events: events.map(step => ({at: step.at, kind: step.kind, label: kinds[step.kind], number: step.number})),
+    events: events.map(step => ({at: step.at, kind: step.kind, label: kinds[step.kind],
+      number: step.number, desk: step.desk, deskLabel: step.desk ? deskLabels[step.desk] : null})),
   };
 }
 
@@ -54,7 +56,9 @@ export function shiftSheet(site, data, windows, now) {
     '办理记录范围 ' + time(data.from) + '–' + time(data.through),
     '当前人数 ' + entries.join(' · '), '',
     ...data.tally.map(item => item.label + ' ' + item.count), '',
-    ...data.events.map(item => time(item.at) + ' · ' + item.label + (item.number ? ' · ' + item.number + ' 号' : '')),
+    ...data.events.map(item => time(item.at) + ' · ' + item.label +
+      (item.number ? ' · ' + item.number + ' 号' : '') +
+      (item.deskLabel ? ' · ' + item.deskLabel : '')),
     '',
   ].join('\n');
 }
